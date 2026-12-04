@@ -48,8 +48,6 @@ jobs:
   edit:
     runs-on: ubuntu-latest
     timeout-minutes: 360
-    env:
-      OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -142,11 +140,6 @@ jobs:
           EDIT_PROMPT: ${{ inputs.prompt }}
         run: |
           set -euo pipefail
-          if [[ -z "${OPENCODE_API_KEY:-}" ]]; then
-            echo "::error::Add an OPENCODE_API_KEY repository secret in Settings > Secrets and variables > Actions."
-            exit 1
-          fi
-
           MODEL="${MODEL_INPUT:-opencode/deepseek-v4.1-flash-free}"
           TASK_FILE="$(mktemp)"
           cat > "$TASK_FILE" <<'TASK_HEADER'
