@@ -3,30 +3,6 @@ name: AI Video Editor
 on:
   workflow_dispatch:
     inputs:
-      video1:
-        description: "Video URL 1 (YouTube or another yt-dlp-supported URL)"
-        required: false
-        type: string
-      video2:
-        description: "Video URL 2 (optional)"
-        required: false
-        type: string
-      video3:
-        description: "Video URL 3 (optional)"
-        required: false
-        type: string
-      video4:
-        description: "Video URL 4 (optional)"
-        required: false
-        type: string
-      video5:
-        description: "Video URL 5 (optional)"
-        required: false
-        type: string
-      video6:
-        description: "Video URL 6 (optional)"
-        required: false
-        type: string
       prompt:
         description: "Editing instructions for the AI video editor skill"
         required: true
@@ -36,7 +12,6 @@ on:
         required: false
         type: string
         default: "opencode/deepseek-v4.1-flash-free"
-
 permissions:
   contents: read
 
@@ -57,104 +32,52 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y ffmpeg python3 python3-pip unzip
 
-      - name: Set up Deno JavaScript runtime
-        uses: denoland/setup-deno@v2
-        with:
-          deno-version: v2.x
-
-      - name: Install latest yt-dlp
+      - name: Prepare uploaded media files
+        id: media
         run: |
-          python3 -m pip install --user --upgrade yt-dlp
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          yt-dlp --version
-          deno --version
+          set -euo pipefail
+          mkdir -p uploads input output
+          video_count=0
+          audio_count=0
 
-      - name: Download supplied videos
-        id: download
-        env:
-          VIDEO1: ${{ inputs.video1 }}
-          VIDEO2: ${{ inputs.video2 }}
-          VIDEO3: ${{ inputs.video3 }}
-          VIDEO4: ${{ inputs.video4 }}
-          VIDEO5: ${{ inputs.video5 }}
-          VIDEO6: ${{ inputs.video6 }}
-          YOUTUBE_COOKIES: ${{ secrets.YOUTUBE_COOKIES }}
-        run: |
-          set -uo pipefail
-          umask 077
-          mkdir -p input output
-          cookie_file=""
-          if [[ -n "${YOUTUBE_COOKIES:-}" ]]; then
-            cookie_file="$(mktemp)"
-            printf '%s' "$YOUTUBE_COOKIES" > "$cookie_file"
-            echo "Optional YouTube cookies secret detected."
-          fi
-          cleanup() {
-            if [[ -n "$cookie_file" ]]; then
-              rm -f "$cookie_file"
-            fi
-          }
-          trap cleanup EXIT
-
-          attempted=0
-          downloaded=0
-
-          for slot in VIDEO1 VIDEO2 VIDEO3 VIDEO4 VIDEO5 VIDEO6; do
-            url="${!slot:-}"
-            if [[ -z "$url" ]]; then
-              echo "Skipping empty $slot"
-              continue
-            fi
-
-            case "$url" in
-              http://*|https://*) ;;
-              *) echo "::error::$slot must be an http(s) URL"; exit 1 ;;
+          shopt -s nullglob nocaseglob
+          for file in uploads/*; do
+            [[ -f "$file" ]] || continue
+            ext="${file##*.}"
+            case "$ext" in
+              mp4|mov|mkv|webm|m4v|avi|mpeg|mpg)
+                video_count=$((video_count + 1))
+                cp -- "$file" "input/video_$(printf '%03d' "$video_count").$ext"
+                echo "Added video: $(basename "$file")"
+                ;;
+              mp3|wav|m4a|aac|flac|ogg|opus)
+                audio_count=$((audio_count + 1))
+                cp -- "$file" "input/audio_$(printf '%03d' "$audio_count").$ext"
+                echo "Added audio: $(basename "$file")"
+                ;;
+              *)
+                echo "::warning::Ignoring unsupported file: $(basename "$file")"
+                ;;
             esac
-
-            attempted=$((attempted + 1))
-            output_number=$((downloaded + 1))
-            echo "Attempting $slot (download $output_number)"
-
-            args=(
-              --no-playlist
-              --restrict-filenames
-              --js-runtimes deno
-              --extractor-retries 2
-              --retries 2
-              --fragment-retries 2
-              --socket-timeout 30
-              --merge-output-format mp4
-              -o "input/video_${output_number}.%(ext)s"
-            )
-            if [[ -n "$cookie_file" ]]; then
-              args+=(--cookies "$cookie_file")
-            fi
-
-            if yt-dlp "${args[@]}" "$url"; then
-              downloaded=$((downloaded + 1))
-              echo "Successfully downloaded $slot"
-            else
-              echo "::warning::Could not download $slot. Continuing with the remaining URLs."
-              rm -f "input/video_${output_number}".*
-            fi
           done
 
-          echo "downloaded=$downloaded" >> "$GITHUB_OUTPUT"
-          echo "Attempted $attempted URL(s); downloaded $downloaded video(s)."
+          echo "video_count=$video_count" >> "$GITHUB_OUTPUT"
+          echo "audio_count=$audio_count" >> "$GITHUB_OUTPUT"
+          echo "Found $video_count video file(s) and $audio_count audio file(s)."
 
-          if [[ "$attempted" -eq 0 ]]; then
-            echo "::error::Provide at least one video URL (video1 through video6)."
+          if [[ "$video_count" -eq 0 ]]; then
+            echo "::error::No video files found. Upload your cutscenes to the repository's uploads/ folder."
             exit 1
           fi
-          if [[ "$downloaded" -eq 0 ]]; then
-            echo "::error::No videos could be downloaded. Check the URLs or provide a valid YOUTUBE_COOKIES secret for videos that require sign-in."
+          if [[ "$audio_count" -eq 0 ]]; then
+            echo "::error::No audio file found. Upload the song file to uploads/ as MP3, WAV, M4A, AAC, FLAC, OGG, or OPUS."
             exit 1
           fi
 
           find input -maxdepth 1 -type f -printf '%f\n' | sort
 
       - name: Download and install the AI Video Editor skill
-        if: steps.download.outputs.downloaded != '0'
+        if: steps.media.outputs.video_count != '0' && steps.media.outputs.audio_count != '0'
         run: |
           set -euo pipefail
           mkdir -p .agents/skills/ai-video-editor
@@ -178,7 +101,7 @@ jobs:
           find .agents/skills/ai-video-editor -maxdepth 3 -type f -print
 
       - name: Install OpenCode
-        if: steps.download.outputs.downloaded != '0'
+        if: steps.media.outputs.video_count != '0' && steps.media.outputs.audio_count != '0'
         run: |
           set -euo pipefail
           curl -fsSL https://opencode.ai/install | bash
@@ -186,7 +109,7 @@ jobs:
           command -v opencode || test -x "$HOME/.opencode/bin/opencode"
 
       - name: Run AI video editor with OpenCode
-        if: steps.download.outputs.downloaded != '0'
+        if: steps.media.outputs.video_count != '0' && steps.media.outputs.audio_count != '0'
         env:
           MODEL_INPUT: ${{ inputs.model }}
           EDIT_PROMPT: ${{ inputs.prompt }}
@@ -200,7 +123,7 @@ jobs:
           its referenced files before editing. Use the installed skill's intended
           workflow and tools; do not substitute a generic editing workflow.
 
-          Source videos are in ./input/.
+          Uploaded video cutscenes and the music track are in ./input/.
           Save the final rendered video and any useful supporting outputs in ./output/.
           Do not overwrite source files.
 
@@ -219,5 +142,6 @@ jobs:
           path: |
             output/
             input/
+            uploads/
           if-no-files-found: warn
           retention-days: 14
