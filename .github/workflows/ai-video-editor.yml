@@ -57,12 +57,20 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y ffmpeg python3 python3-pip unzip
 
-      - name: Install yt-dlp
+      - name: Set up Deno JavaScript runtime
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+
+      - name: Install latest yt-dlp
         run: |
           python3 -m pip install --user --upgrade yt-dlp
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          yt-dlp --version
+          deno --version
 
       - name: Download supplied videos
+        id: download
         env:
           VIDEO1: ${{ inputs.video1 }}
           VIDEO2: ${{ inputs.video2 }}
@@ -70,10 +78,26 @@ jobs:
           VIDEO4: ${{ inputs.video4 }}
           VIDEO5: ${{ inputs.video5 }}
           VIDEO6: ${{ inputs.video6 }}
+          YOUTUBE_COOKIES: ${{ secrets.YOUTUBE_COOKIES }}
         run: |
-          set -euo pipefail
+          set -uo pipefail
+          umask 077
           mkdir -p input output
-          count=0
+          cookie_file=""
+          if [[ -n "${YOUTUBE_COOKIES:-}" ]]; then
+            cookie_file="$(mktemp)"
+            printf '%s' "$YOUTUBE_COOKIES" > "$cookie_file"
+            echo "Optional YouTube cookies secret detected."
+          fi
+          cleanup() {
+            if [[ -n "$cookie_file" ]]; then
+              rm -f "$cookie_file"
+            fi
+          }
+          trap cleanup EXIT
+
+          attempted=0
+          downloaded=0
 
           for slot in VIDEO1 VIDEO2 VIDEO3 VIDEO4 VIDEO5 VIDEO6; do
             url="${!slot:-}"
@@ -87,24 +111,50 @@ jobs:
               *) echo "::error::$slot must be an http(s) URL"; exit 1 ;;
             esac
 
-            count=$((count + 1))
-            echo "Downloading $slot"
-            yt-dlp \
-              --no-playlist \
-              --restrict-filenames \
-              --merge-output-format mp4 \
-              -o "input/video_${count}.%(ext)s" \
-              "$url"
+            attempted=$((attempted + 1))
+            output_number=$((downloaded + 1))
+            echo "Attempting $slot (download $output_number)"
+
+            args=(
+              --no-playlist
+              --restrict-filenames
+              --js-runtimes deno
+              --extractor-retries 2
+              --retries 2
+              --fragment-retries 2
+              --socket-timeout 30
+              --merge-output-format mp4
+              -o "input/video_${output_number}.%(ext)s"
+            )
+            if [[ -n "$cookie_file" ]]; then
+              args+=(--cookies "$cookie_file")
+            fi
+
+            if yt-dlp "${args[@]}" "$url"; then
+              downloaded=$((downloaded + 1))
+              echo "Successfully downloaded $slot"
+            else
+              echo "::warning::Could not download $slot. Continuing with the remaining URLs."
+              rm -f "input/video_${output_number}".*
+            fi
           done
 
-          if [[ "$count" -eq 0 ]]; then
+          echo "downloaded=$downloaded" >> "$GITHUB_OUTPUT"
+          echo "Attempted $attempted URL(s); downloaded $downloaded video(s)."
+
+          if [[ "$attempted" -eq 0 ]]; then
             echo "::error::Provide at least one video URL (video1 through video6)."
+            exit 1
+          fi
+          if [[ "$downloaded" -eq 0 ]]; then
+            echo "::error::No videos could be downloaded. Check the URLs or provide a valid YOUTUBE_COOKIES secret for videos that require sign-in."
             exit 1
           fi
 
           find input -maxdepth 1 -type f -printf '%f\n' | sort
 
       - name: Download and install the AI Video Editor skill
+        if: steps.download.outputs.downloaded != '0'
         run: |
           set -euo pipefail
           mkdir -p .agents/skills/ai-video-editor
@@ -128,6 +178,7 @@ jobs:
           find .agents/skills/ai-video-editor -maxdepth 3 -type f -print
 
       - name: Install OpenCode
+        if: steps.download.outputs.downloaded != '0'
         run: |
           set -euo pipefail
           curl -fsSL https://opencode.ai/install | bash
@@ -135,6 +186,7 @@ jobs:
           command -v opencode || test -x "$HOME/.opencode/bin/opencode"
 
       - name: Run AI video editor with OpenCode
+        if: steps.download.outputs.downloaded != '0'
         env:
           MODEL_INPUT: ${{ inputs.model }}
           EDIT_PROMPT: ${{ inputs.prompt }}
@@ -147,11 +199,11 @@ jobs:
           .agents/skills/ai-video-editor/SKILL.md. Read and follow that skill and
           its referenced files before editing. Use the installed skill's intended
           workflow and tools; do not substitute a generic editing workflow.
-          
-          Source videos are in ./input/ (all non-empty video inputs were downloaded).
+
+          Source videos are in ./input/.
           Save the final rendered video and any useful supporting outputs in ./output/.
           Do not overwrite source files.
-          
+
           USER EDITING PROMPT:
           TASK_HEADER
           printf '%s\n' "$EDIT_PROMPT" >> "$TASK_FILE"
