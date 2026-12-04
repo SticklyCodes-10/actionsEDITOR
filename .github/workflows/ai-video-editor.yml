@@ -1,0 +1,178 @@
+name: AI Video Editor
+
+on:
+  workflow_dispatch:
+    inputs:
+      video1:
+        description: "Video URL 1 (YouTube or another yt-dlp-supported URL)"
+        required: false
+        type: string
+      video2:
+        description: "Video URL 2 (optional)"
+        required: false
+        type: string
+      video3:
+        description: "Video URL 3 (optional)"
+        required: false
+        type: string
+      video4:
+        description: "Video URL 4 (optional)"
+        required: false
+        type: string
+      video5:
+        description: "Video URL 5 (optional)"
+        required: false
+        type: string
+      video6:
+        description: "Video URL 6 (optional)"
+        required: false
+        type: string
+      prompt:
+        description: "Editing instructions for the AI video editor skill"
+        required: true
+        type: string
+      model:
+        description: "OpenCode model (defaults to opencode/deepseek-v4.1-flash-free)"
+        required: false
+        type: string
+        default: "opencode/deepseek-v4.1-flash-free"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ai-video-editor-${{ github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  edit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    env:
+      OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg python3 python3-pip unzip
+
+      - name: Install yt-dlp
+        run: |
+          python3 -m pip install --user --upgrade yt-dlp
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Download supplied videos
+        env:
+          VIDEO1: ${{ inputs.video1 }}
+          VIDEO2: ${{ inputs.video2 }}
+          VIDEO3: ${{ inputs.video3 }}
+          VIDEO4: ${{ inputs.video4 }}
+          VIDEO5: ${{ inputs.video5 }}
+          VIDEO6: ${{ inputs.video6 }}
+        run: |
+          set -euo pipefail
+          mkdir -p input output
+          count=0
+
+          for slot in VIDEO1 VIDEO2 VIDEO3 VIDEO4 VIDEO5 VIDEO6; do
+            url="${!slot:-}"
+            if [[ -z "$url" ]]; then
+              echo "Skipping empty $slot"
+              continue
+            fi
+
+            case "$url" in
+              http://*|https://*) ;;
+              *) echo "::error::$slot must be an http(s) URL"; exit 1 ;;
+            esac
+
+            count=$((count + 1))
+            echo "Downloading $slot"
+            yt-dlp \
+              --no-playlist \
+              --restrict-filenames \
+              --merge-output-format mp4 \
+              -o "input/video_${count}.%(ext)s" \
+              "$url"
+          done
+
+          if [[ "$count" -eq 0 ]]; then
+            echo "::error::Provide at least one video URL (video1 through video6)."
+            exit 1
+          fi
+
+          find input -maxdepth 1 -type f -printf '%f\n' | sort
+
+      - name: Download and install the AI Video Editor skill
+        run: |
+          set -euo pipefail
+          mkdir -p .agents/skills/ai-video-editor
+          curl --fail --location --retry 3 \
+            "https://nafay3d.com/skills/ai-video-editor/ai-video-editor.zip?v=2" \
+            --output /tmp/ai-video-editor.zip
+          mkdir -p /tmp/ai-video-editor-unpacked
+          unzip -q /tmp/ai-video-editor.zip -d /tmp/ai-video-editor-unpacked
+
+          skill_file="$(find /tmp/ai-video-editor-unpacked -type f -iname 'SKILL.md' -print -quit)"
+          if [[ -z "$skill_file" ]]; then
+            echo "::error::The downloaded skill archive does not contain SKILL.md."
+            echo "Archive contents:"
+            find /tmp/ai-video-editor-unpacked -maxdepth 4 -type f -print
+            exit 1
+          fi
+
+          skill_dir="$(dirname "$skill_file")"
+          cp -a "$skill_dir/." .agents/skills/ai-video-editor/
+          echo "Installed skill files:"
+          find .agents/skills/ai-video-editor -maxdepth 3 -type f -print
+
+      - name: Install OpenCode
+        run: |
+          set -euo pipefail
+          curl -fsSL https://opencode.ai/install | bash
+          echo "$HOME/.opencode/bin" >> "$GITHUB_PATH"
+          command -v opencode || test -x "$HOME/.opencode/bin/opencode"
+
+      - name: Run AI video editor with OpenCode
+        env:
+          MODEL_INPUT: ${{ inputs.model }}
+          EDIT_PROMPT: ${{ inputs.prompt }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${OPENCODE_API_KEY:-}" ]]; then
+            echo "::error::Add an OPENCODE_API_KEY repository secret in Settings > Secrets and variables > Actions."
+            exit 1
+          fi
+
+          MODEL="${MODEL_INPUT:-opencode/deepseek-v4.1-flash-free}"
+          TASK_FILE="$(mktemp)"
+          cat > "$TASK_FILE" <<'TASK_HEADER'
+          You are operating the Nafay3D AI Video Editor skill installed at
+          .agents/skills/ai-video-editor/SKILL.md. Read and follow that skill and
+          its referenced files before editing. Use the installed skill's intended
+          workflow and tools; do not substitute a generic editing workflow.
+          
+          Source videos are in ./input/ (all non-empty video inputs were downloaded).
+          Save the final rendered video and any useful supporting outputs in ./output/.
+          Do not overwrite source files.
+          
+          USER EDITING PROMPT:
+          TASK_HEADER
+          printf '%s\n' "$EDIT_PROMPT" >> "$TASK_FILE"
+          printf '\n\nWhen finished, ensure the final video is present in ./output/.\n' >> "$TASK_FILE"
+
+          opencode run --model "$MODEL" "$(cat "$TASK_FILE")"
+
+      - name: Upload rendered videos and logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ai-video-editor-output
+          path: |
+            output/
+            input/
+          if-no-files-found: warn
+          retention-days: 14
