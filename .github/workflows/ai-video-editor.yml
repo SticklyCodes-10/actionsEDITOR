@@ -29,6 +29,7 @@ jobs:
 
       - name: Install system dependencies
         run: |
+          set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y ffmpeg python3 python3-pip unzip
 
@@ -65,19 +66,19 @@ jobs:
           echo "audio_count=$audio_count" >> "$GITHUB_OUTPUT"
           echo "Found $video_count video file(s) and $audio_count audio file(s)."
 
-          if [[ "$video_count" -eq 0 ]]; then
-            echo "::error::No video files found. Upload your cutscenes to the repository's uploads/ folder."
+          if [[ "$audio_count" -eq 0 ]]; then
+            echo "::error::No audio file found. Upload the song to uploads/ as MP3, WAV, M4A, AAC, FLAC, OGG, or OPUS."
             exit 1
           fi
-          if [[ "$audio_count" -eq 0 ]]; then
-            echo "::error::No audio file found. Upload the song file to uploads/ as MP3, WAV, M4A, AAC, FLAC, OGG, or OPUS."
-            exit 1
+
+          if [[ "$video_count" -eq 0 ]]; then
+            echo "::notice::No source video supplied. Continuing in AUDIO-ONLY kinetic typography mode."
           fi
 
           find input -maxdepth 1 -type f -printf '%f\n' | sort
 
       - name: Download and install the AI Video Editor skill
-        if: steps.media.outputs.video_count != '0' && steps.media.outputs.audio_count != '0'
+        if: steps.media.outputs.audio_count != '0'
         run: |
           set -euo pipefail
           mkdir -p .agents/skills/ai-video-editor
@@ -101,7 +102,7 @@ jobs:
           find .agents/skills/ai-video-editor -maxdepth 3 -type f -print
 
       - name: Install OpenCode
-        if: steps.media.outputs.video_count != '0' && steps.media.outputs.audio_count != '0'
+        if: steps.media.outputs.audio_count != '0'
         run: |
           set -euo pipefail
           curl -fsSL https://opencode.ai/install | bash
@@ -109,7 +110,7 @@ jobs:
           command -v opencode || test -x "$HOME/.opencode/bin/opencode"
 
       - name: Run AI video editor with OpenCode
-        if: steps.media.outputs.video_count != '0' && steps.media.outputs.audio_count != '0'
+        if: steps.media.outputs.audio_count != '0'
         env:
           MODEL_INPUT: ${{ inputs.model }}
           EDIT_PROMPT: ${{ inputs.prompt }}
@@ -121,16 +122,52 @@ jobs:
           You are operating the Nafay3D AI Video Editor skill installed at
           .agents/skills/ai-video-editor/SKILL.md. Read and follow that skill and
           its referenced files before editing. Use the installed skill's intended
-          workflow and tools; do not substitute a generic editing workflow.
+          workflow and tools.
 
-          Uploaded video cutscenes and the music track are in ./input/.
-          Save the final rendered video and any useful supporting outputs in ./output/.
-          Do not overwrite source files.
+          The only required source media is the song in ./input/. There may be NO
+          source video footage. This is intentional: create a complete, polished
+          AUDIO-ONLY lyric music video using kinetic typography and motion graphics.
+          Do not fail, request footage, or wait for video clips.
+
+          AUDIO-ONLY CREATIVE REQUIREMENTS:
+          - Inspect the supplied audio, including its duration, tempo, structure,
+            vocal sections, instrumental breaks, energy and mood.
+          - The song is the soundtrack and creative foundation. Preserve the
+            original audio; do not replace it with generated music.
+          - Transcribe the actual sung lyrics and synchronize them accurately
+            with the vocals. Do not invent, paraphrase, or hallucinate lyrics.
+            If a word is unclear, omit it or mark it for review rather than guess.
+          - Build the visual world from typography: premium kinetic lyric text,
+            expressive word emphasis, deliberate composition, refined fonts,
+            tasteful texture, lighting, gradients and beat-aware motion graphics.
+          - Make verses, hooks/choruses, drops and instrumental passages visually
+            distinct while maintaining one coherent art direction.
+          - During instrumental passages, use atmospheric typography and motion;
+            never fabricate lyrics.
+          - This must look like a professionally directed lyric music video, not
+            karaoke captions, a static image, or a basic slideshow.
+          - Generate all required backgrounds, shapes and motion graphics yourself
+            using the available tools. Do not depend on stock footage or user
+            supplied video.
+          - Render the video for the FULL song duration, with the original song
+            audio correctly aligned from beginning to end.
+          - Prefer 16:9, 3840x2160 (4K) and 30 fps where practical. If 4K is not
+            feasible, render the highest reliable quality supported by the tools.
+          - Use FFmpeg or other available tools as needed; ensure fonts and text
+            render sharply and remain inside safe margins.
+          - Save the final playable video in ./output/. Also save lyrics/subtitle
+            timing files and useful project assets in ./output/ when available.
+          - Validate the final file with ffprobe and check that its duration
+            matches the source song. Do not report success unless the final video
+            actually exists and is playable.
+
+          Uploaded media is in ./input/. Save all final outputs in ./output/.
+          Never overwrite the source audio.
 
           USER EDITING PROMPT:
           TASK_HEADER
           printf '%s\n' "$EDIT_PROMPT" >> "$TASK_FILE"
-          printf '\n\nWhen finished, ensure the final video is present in ./output/.\n' >> "$TASK_FILE"
+          printf '\n\nCreate and validate the finished audio-only lyric typography video in ./output/.\n' >> "$TASK_FILE"
 
           opencode run --model "$MODEL" "$(cat "$TASK_FILE")"
 
